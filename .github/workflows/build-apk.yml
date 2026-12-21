@@ -3,7 +3,12 @@ name: Build APK
 on:
   push:
     branches: [main]
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      publicar_prueba:
+        description: "Publicar el .apk como version de prueba (pre-release) aunque no sea main"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -322,15 +327,19 @@ jobs:
           name: apk
           path: bin/*.apk
 
-      # Solo los builds de "main" se publican en Releases. Un build de prueba
-      # lanzado a mano desde otra rama deja el .apk solo como artifact (paso
-      # de arriba), para probarlo antes de dejarlo como version oficial.
+      # Los builds de "main" se publican en Releases como version oficial.
+      # Un build lanzado a mano desde otra rama deja el .apk solo como
+      # artifact (paso de arriba), salvo que se tilde "publicar_prueba": ahi
+      # sale como pre-release "prueba-N", para instalarlo desde el celular y
+      # probarlo antes de dejarlo como version oficial.
       - name: Publicar el .apk en una Release (para instalar desde el celular)
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' || inputs.publicar_prueba
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: build-${{ github.run_number }}
-          name: "TubeSync Mobile - build ${{ github.run_number }}"
+          tag_name: ${{ github.ref == 'refs/heads/main' && 'build' || 'prueba' }}-${{ github.run_number }}
+          name: "TubeSync Mobile - ${{ github.ref == 'refs/heads/main' && 'build' || 'prueba' }} ${{ github.run_number }}"
+          prerelease: ${{ github.ref != 'refs/heads/main' }}
+          target_commitish: ${{ github.sha }}
           body: |
             APK generado automaticamente desde el commit ${{ github.sha }}.
 
