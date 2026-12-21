@@ -277,9 +277,23 @@ jobs:
           done < <(find . "$HOME/.buildozer" -type d \( -name "dists" -o -path "*/build/venv" \) -print0 2>/dev/null)
           echo "Carpetas borradas: $encontrados"
 
+      # Desde diciembre de 2026 buildozer quiere instalar siempre las
+      # build-tools mas nuevas que anuncia Google, y esa era una version
+      # "rc" (38.0.0rc2) que el sdkmanager no encuentra: el build cortaba con
+      # "Aidl not found". Si la primera pasada falla, se instalan build-tools
+      # 34.0.0 (las del android.api de buildozer.spec) en el SDK que bajo
+      # buildozer y se compila de nuevo -- con esa carpeta presente, el
+      # chequeo de aidl pasa aunque la version "rc" siga sin aparecer.
       - name: Compilar con Buildozer
         run: |
-          yes | buildozer -v android release
+          if ! (yes | buildozer -v android release); then
+            SDK="$HOME/.buildozer/android/platform/android-sdk"
+            SDKM="$SDK/tools/bin/sdkmanager"
+            [ -x "$SDKM" ] || SDKM="$SDK/cmdline-tools/latest/bin/sdkmanager"
+            echo "Primera pasada fallida: instalando build-tools 34.0.0 con $SDKM"
+            yes | "$SDKM" --sdk_root="$SDK" "build-tools;34.0.0"
+            yes | buildozer -v android release
+          fi
 
       # Chequeo automatico de que la firma quedo fija (para no depender de
       # bajar el .apk a mano cada vez que se sospeche de este tema otra
@@ -308,7 +322,11 @@ jobs:
           name: apk
           path: bin/*.apk
 
+      # Solo los builds de "main" se publican en Releases. Un build de prueba
+      # lanzado a mano desde otra rama deja el .apk solo como artifact (paso
+      # de arriba), para probarlo antes de dejarlo como version oficial.
       - name: Publicar el .apk en una Release (para instalar desde el celular)
+        if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
