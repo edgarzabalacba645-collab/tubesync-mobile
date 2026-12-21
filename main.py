@@ -82,6 +82,7 @@ from kivy.graphics import Color, Rectangle, RoundedRectangle, Triangle
 from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
+from kivy.uix.checkbox import CheckBox
 from kivy.uix.gridlayout import GridLayout
 from kivy.uix.label import Label
 from kivy.uix.popup import Popup
@@ -91,6 +92,8 @@ from kivy.uix.widget import Widget
 
 import yt_dlp
 from yt_dlp.utils import sanitize_filename
+
+import nombres_playlist
 
 # --- Paleta (tema oscuro, look de app moderna) ----------------------------
 COLOR_FONDO = (0.071, 0.071, 0.094, 1)        # casi negro
@@ -686,6 +689,12 @@ class FilaDescarga(Tarjeta):
         self.insignia.set_estado(chip_texto, chip_color)
         self.label_detalle.text = detalle
 
+    @mainthread
+    def set_titulo(self, texto):
+        """Cambia el link por el nombre con que se guardo el tema."""
+        if texto:
+            self.label_url.text = texto
+
 
 class TubeSyncMobileApp(App):
     title = "TubeSync Mobile"
@@ -770,6 +779,21 @@ class TubeSyncMobileApp(App):
         boton = BotonAccion(text="DESCARGAR AUDIO", size_hint_y=None, height=dp(50), font_size=dp(15))
         boton.bind(on_release=self.agregar_links)
         self.vista_nueva.add_widget(boton)
+
+        # Tilde "Revisar el nombre antes de guardar" (se recuerda entre
+        # usos, en config.json al lado de la carpeta de trabajo).
+        self.revisar_nombre = bool(self._cargar_config().get("revisar_nombre", True))
+        fila_revisar = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(32), spacing=dp(4))
+        check_revisar = CheckBox(active=self.revisar_nombre, size_hint_x=None, width=dp(36))
+        check_revisar.bind(active=self._al_cambiar_revisar)
+        etiqueta_revisar = Label(
+            text="Revisar el nombre antes de guardar (formato PLAYLIST)",
+            color=COLOR_TEXTO_MUTE, font_size=dp(12), halign="left", valign="middle",
+        )
+        etiqueta_revisar.bind(size=lambda inst, val: setattr(inst, "text_size", val))
+        fila_revisar.add_widget(check_revisar)
+        fila_revisar.add_widget(etiqueta_revisar)
+        self.vista_nueva.add_widget(fila_revisar)
 
         self.label_vacio = Label(
             text="Todavia no agregaste ningun link.\nPegalo arriba y toca \"Descargar audio\".",
@@ -1455,12 +1479,16 @@ class TubeSyncMobileApp(App):
                     # ni importarle de donde salio.
                     self._forzar_caratula(archivo, caratula_forzada)
 
-                # Renombra a "Artista - Tema (Version)" (lo que pidio
-                # Edgar) ANTES de agregar metadatos/caratula -- ver
-                # docstring de _renombrar_a_nombre_descriptivo. Si no
-                # se pudo determinar un artista, devuelve "archivo"
-                # sin tocar (titulo original del video).
-                archivo = self._renombrar_a_nombre_descriptivo(archivo, info, artista_spotify, titulo_spotify)
+                # Nombre con el formato de PLAYLIST ("Remixer - Artista -
+                # Tema (Version)"), ANTES de agregar metadatos/caratula --
+                # ver nombres_playlist.py y _renombrar_formato_playlist.
+                # Si esta tildado "Revisar el nombre antes de guardar",
+                # Edgar lo ve y lo corrige en una ventana antes de seguir.
+                partes = nombres_playlist.proponer_desde_youtube(info, artista_spotify, titulo_spotify)
+                if self.revisar_nombre:
+                    partes = self._pedir_nombre(fila, partes, info.get("title") or "")
+                archivo = self._renombrar_formato_playlist(archivo, info, partes)
+                fila.set_titulo(os.path.splitext(os.path.basename(archivo))[0])
 
                 try:
                     fila.set_estado("PROCESANDO", COLOR_INFO, detalle="agregando metadatos y caratula...")
@@ -1600,7 +1628,7 @@ class TubeSyncMobileApp(App):
         cuando "link" SI era de Spotify (para armar el nombre final del
         archivo con el artista/titulo REALES de Spotify en vez de lo
         que diga el titulo del video de YouTube que matcheo -- ver
-        _nombre_descriptivo)."""
+        nombres_playlist.proponer_desde_youtube)."""
         if not self._es_link_spotify(link):
             return link, None, None, None
 
@@ -1908,154 +1936,64 @@ class TubeSyncMobileApp(App):
         with open(destino, "wb") as f:
             f.write(contenido)
 
-    _PATRON_PARENTESIS_FINAL = re.compile(r"\s*[\(\[]([^()\[\]]+)[\)\]]\s*$")
-
-    @classmethod
-    def _separar_titulo_version(cls, texto):
-        """Si "texto" termina con un parentesis o corchete -- "Tema
-        (Video Oficial)", "Tema [Lyric Video]", "Tema (Remix)" -- lo
-        separa en (titulo, version). Si no hay parentesis/corchete
-        final, devuelve (texto, None) sin tocar nada."""
-        texto = (texto or "").strip()
-        coincidencia = cls._PATRON_PARENTESIS_FINAL.search(texto)
-        if not coincidencia:
-            return texto, None
-        version = coincidencia.group(1).strip()
-        titulo = texto[: coincidencia.start()].strip()
-        return (titulo or texto), (version or None)
-
-    _PATRON_CANAL_TOPIC = re.compile(r"^(.+?)\s*-\s*topic$", re.IGNORECASE)
-    _PATRON_CANAL_VEVO = re.compile(r"^(.+?)vevo$", re.IGNORECASE)
-
-    @classmethod
-    def _artista_desde_canal(cls, canal):
-        """Un canal "Marcela Morelo - Topic" (el que genera YouTube
-        Music automaticamente para la discografia de un artista) o
-        "ArtistaVEVO" es, en la practica, el nombre del artista -- PERO
-        A PROPOSITO solo se usa el canal como artista cuando termina
-        en alguno de esos dos sufijos tecnicos, reconocibles con
-        certeza. El nombre de un canal CUALQUIERA (un canal de memes,
-        un vlog, un programa de TV) no es de forma confiable el
-        nombre de un "artista", y usarlo asi etiquetaria mal muchas
-        descargas que no son temas musicales -- asi que si el canal
-        no tiene ninguno de estos dos sufijos, se devuelve None (en
-        vez de arriesgar un nombre inventado) y el video se queda con
-        su titulo original, sin modificar."""
-        if not canal:
-            return None
-        canal = canal.strip()
-        coincidencia = cls._PATRON_CANAL_TOPIC.match(canal) or cls._PATRON_CANAL_VEVO.match(canal)
-        if not coincidencia:
-            return None
-        artista = coincidencia.group(1).strip()
-        return artista or None
-
-    @classmethod
-    def _nombre_descriptivo(cls, info, artista_spotify=None, titulo_spotify=None):
-        """Calcula (artista, titulo, version) para armar el nombre
-        final "Artista - Tema (Version)" que pidio Edgar, probando en
-        orden las fuentes mas confiables primero:
-
-        1. artista_spotify/titulo_spotify: cuando el link vino de
-           Spotify, _resolver_link ya consiguio ahi el artista/titulo
-           REALES del tema (no un texto que solo matcheo una
-           busqueda) -- maxima prioridad.
-        2. info["artist"]/info["artists"]: lo que yt-dlp llena cuando
-           el video de YouTube/YouTube Music esta reconocido como un
-           tema musical (via info["track"] para el titulo, que viene
-           SIN el artista adelante -- confirmado leyendo el codigo
-           fuente real del extractor de YouTube).
-        3. El nombre del canal (info["channel"]/info["uploader"]),
-           sacandole sufijos tipo "- Topic"/"VEVO" (_artista_desde_canal),
-           combinado con el titulo del video separado en
-           (titulo, version) por el ultimo parentesis/corchete
-           (_separar_titulo_version) -- el caso de un video de
-           YouTube comun, sin metadata musical estructurada.
-
-        Devuelve (None, None, None) si ningun camino dio un artista
-        -- quien llama debe entonces dejar el titulo original del
-        video tal cual, en vez de arriesgar un nombre peor."""
-        if artista_spotify and titulo_spotify:
-            titulo, version = cls._separar_titulo_version(titulo_spotify)
-            return artista_spotify.strip(), titulo, version
-
-        artista = info.get("artist") or info.get("artists")
-        if isinstance(artista, (list, tuple)):
-            artista = ", ".join(a for a in artista if a) or None
-        if isinstance(artista, str):
-            artista = artista.strip() or None
-
-        if artista:
-            titulo, version = cls._separar_titulo_version(info.get("track") or info.get("title"))
-            return artista, titulo, version
-
-        artista = cls._artista_desde_canal(info.get("channel") or info.get("uploader"))
-        if not artista:
-            return None, None, None
-
-        titulo, version = cls._separar_titulo_version(info.get("title"))
-        return artista, titulo, version
-
-    @staticmethod
-    def _armar_nombre_archivo(artista, titulo, version):
-        """"Artista - Tema" o, si se identifico una version (Remix,
-        Video Oficial, Live, etc.), "Artista - Tema (Version)"."""
-        nombre = f"{artista} - {titulo}"
-        if version:
-            nombre += f" ({version})"
-        return nombre
-
     @staticmethod
     def _destino_sin_colision(carpeta, nombre_base, extension):
-        """Si "nombre_base + extension" ya existe en "carpeta" (dos
-        descargas distintas que resultan en el mismo "Artista - Tema"),
-        le agrega " (2)", " (3)", etc. hasta encontrar un nombre libre
-        -- para no pisar un archivo que ya estaba en disco."""
+        """Si "nombre_base + extension" ya existe en "carpeta", le agrega
+        " 2", " 3", etc. hasta encontrar un nombre libre -- para no pisar
+        un archivo que ya estaba en disco. (Sin parentesis a proposito:
+        PLAYLIST leeria "(2)" como si fuera la version del tema.)"""
         candidato = os.path.join(carpeta, nombre_base + extension)
         contador = 2
         while os.path.isfile(candidato):
-            candidato = os.path.join(carpeta, f"{nombre_base} ({contador}){extension}")
+            candidato = os.path.join(carpeta, f"{nombre_base} {contador}{extension}")
             contador += 1
         return candidato
 
     @classmethod
-    def _renombrar_a_nombre_descriptivo(cls, archivo, info, artista_spotify=None, titulo_spotify=None):
-        """Renombra el mp3 (y su miniatura/caratula -- yt-dlp siempre
-        la deja al lado, mismo nombre base, ver _incrustar_caratula)
-        al formato "Artista - Tema (Version)" que pidio Edgar, y de
-        paso ajusta info["artist"]/info["title"]/info["track"] para
-        que _agregar_metadatos_y_caratula (que lee esos mismos campos
-        -- ver FFmpegMetadataPP, confirmado leyendo su codigo fuente
-        real) escriba los tags ID3 acordes: el tag de artista con el
-        artista solo, el de titulo con "Tema (Version)" SIN el
-        artista adelante (asi se usan los tags ID3 de artista/titulo
-        -- no van juntos en el mismo campo).
+    def _renombrar_formato_playlist(cls, archivo, info, partes):
+        """Renombra el mp3 (y su miniatura/caratula -- yt-dlp siempre la
+        deja al lado, mismo nombre base, ver _incrustar_caratula) al
+        formato que lee la subida automatica de PLAYLIST:
 
-        Se llama DESPUES de _forzar_caratula (si vino de Spotify) y
-        ANTES de _agregar_metadatos_y_caratula, para que haya como
-        maximo una sola miniatura/caratula en disco con el nombre
-        base viejo al momento de renombrar.
+            Remixer - Artista - Tema (Version)
+            Artista - Tema (Version)
+            Artista - Tema
 
-        Si no se pudo determinar un artista por ningun camino (ver
-        _nombre_descriptivo), no se toca nada -- se deja el archivo
-        con el titulo original del video, en vez de arriesgar un
-        nombre peor. Tampoco se toca nada si el rename en si falla
-        (permisos, disco, lo que sea): es a mejor esfuerzo, el audio
-        ya esta guardado y no vale la pena perderlo por esto.
+        "partes" es el dict de nombres_playlist.proponer_desde_youtube
+        (o lo que corrigio Edgar en la ventana "Nombre para PLAYLIST").
+        De paso ajusta info["artist"]/["title"]/["track"]/["meta_TPE4"]
+        para que _agregar_metadatos_y_caratula (FFmpegMetadata) escriba
+        los tags ID3 acordes: artista solo, titulo "Tema (Version)" y el
+        remixer en su propio tag (TPE4, el mismo que lee el HTML de
+        renombrado).
 
-        Devuelve la ruta del mp3 (la nueva si se pudo renombrar, la
-        misma "archivo" si no)."""
-        artista, titulo, version = cls._nombre_descriptivo(info, artista_spotify, titulo_spotify)
-        if not artista or not titulo:
+        Se llama DESPUES de _forzar_caratula (si vino de Spotify) y ANTES
+        de _agregar_metadatos_y_caratula. Si las partes no alcanzan para
+        un nombre valido (sin artista o sin tema), o si el rename falla,
+        no se toca nada: el audio ya esta guardado y no vale la pena
+        perderlo por esto.
+
+        Devuelve la ruta del mp3 (la nueva si se pudo renombrar, la misma
+        "archivo" si no)."""
+        nombre, titulo_id3, errores = nombres_playlist.armar_nombre(partes)
+        if errores:
             return archivo
 
+        artista = nombres_playlist.nombre_propio(nombres_playlist.limpiar_parte(partes.get("artista")))
+        remixer = nombres_playlist.nombre_propio(nombres_playlist.limpiar_parte(partes.get("remixer")))
         info["artist"] = artista
-        info["title"] = f"{titulo} ({version})" if version else titulo
-        info["track"] = info["title"]
+        info["title"] = titulo_id3
+        info["track"] = titulo_id3
+        if remixer:
+            info["meta_TPE4"] = remixer
+        else:
+            info.pop("meta_TPE4", None)
 
         carpeta = os.path.dirname(archivo)
         base_vieja = os.path.splitext(os.path.basename(archivo))[0]
-        nombre_base = sanitize_filename(cls._armar_nombre_archivo(artista, titulo, version), restricted=False)
+        nombre_base = sanitize_filename(nombre, restricted=False)
+        if nombre_base == base_vieja:
+            return archivo
 
         destino_mp3 = cls._destino_sin_colision(carpeta, nombre_base, ".mp3")
         try:
@@ -2074,6 +2012,124 @@ class TubeSyncMobileApp(App):
                     traceback.print_exc()  # a mejor esfuerzo -- el mp3 ya quedo bien,
                 break                       # esto solo arriesga no encontrar la caratula
         return destino_mp3
+
+    # --- Revisar el nombre antes de guardar ---------------------------------
+
+    def _ruta_config(self):
+        return os.path.join(os.path.dirname(self.carpeta_trabajo), "config.json")
+
+    def _cargar_config(self):
+        try:
+            with open(self._ruta_config(), encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+
+    def _guardar_config(self, **cambios):
+        config = self._cargar_config()
+        config.update(cambios)
+        try:
+            with open(self._ruta_config(), "w", encoding="utf-8") as f:
+                json.dump(config, f)
+        except Exception:
+            traceback.print_exc()
+
+    def _al_cambiar_revisar(self, _check, valor):
+        self.revisar_nombre = bool(valor)
+        self._guardar_config(revisar_nombre=self.revisar_nombre)
+
+    def _pedir_nombre(self, fila, partes, titulo_original):
+        """Muestra la ventana "Nombre para PLAYLIST" con Remixer, Artista,
+        Tema y Version ya completos, y ESPERA (en el hilo de descargas, no
+        en el de la pantalla) a que Edgar toque Guardar. Devuelve las
+        partes finales. La cola sigue de a un tema por vez, asi que las
+        ventanas salen de a una."""
+        fila.set_estado("REVISAR", COLOR_ADVERTENCIA, detalle="revisá el nombre y tocá Guardar")
+        listo = threading.Event()
+        resultado = dict(partes)
+        Clock.schedule_once(lambda _dt: self._mostrar_ventana_nombre(resultado, titulo_original, listo), 0)
+        listo.wait()
+        return resultado
+
+    def _mostrar_ventana_nombre(self, resultado, titulo_original, listo):
+        contenido = BoxLayout(orientation="vertical", spacing=dp(6), padding=(dp(4), dp(4)))
+
+        etiqueta_original = Label(
+            text=f"YouTube: {nombres_playlist.sin_emojis(titulo_original)}", color=COLOR_TEXTO_MUTE, font_size=dp(11),
+            halign="left", valign="middle", size_hint_y=None, height=dp(30),
+            shorten=True, shorten_from="right",
+        )
+        etiqueta_original.bind(size=lambda inst, val: setattr(inst, "text_size", val))
+        contenido.add_widget(etiqueta_original)
+
+        entradas = {}
+        for clave, rotulo, ayuda in (
+            ("remixer", "Remixer", "vacío si no es remix"),
+            ("artista", "Artista", ""),
+            ("tema", "Tema", ""),
+            ("version", "Versión", "vacío si es la original"),
+        ):
+            fila_campo = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(44), spacing=dp(8))
+            fila_campo.add_widget(Label(
+                text=rotulo, color=COLOR_TEXTO, font_size=dp(13), size_hint_x=None, width=dp(72),
+                halign="left", valign="middle", text_size=(dp(72), dp(44)),
+            ))
+            entrada = TextInput(
+                text=resultado.get(clave) or "", hint_text=ayuda, multiline=False, write_tab=False,
+                background_normal="", background_active="", background_color=(0.16, 0.16, 0.2, 1),
+                foreground_color=COLOR_TEXTO, hint_text_color=COLOR_TEXTO_MUTE, cursor_color=COLOR_ACENTO,
+                padding=(dp(10), dp(12)), font_size=dp(14),
+            )
+            entradas[clave] = entrada
+            fila_campo.add_widget(entrada)
+            contenido.add_widget(fila_campo)
+
+        vista_previa = Label(
+            text="", color=COLOR_TEXTO, bold=True, font_size=dp(13), halign="left", valign="middle",
+            size_hint_y=None, height=dp(48),
+        )
+        vista_previa.bind(size=lambda inst, val: setattr(inst, "text_size", val))
+        contenido.add_widget(vista_previa)
+
+        avisos = Label(
+            text="", color=COLOR_ADVERTENCIA, font_size=dp(11), halign="left", valign="top",
+            size_hint_y=None, height=dp(34),
+        )
+        avisos.bind(size=lambda inst, val: setattr(inst, "text_size", val))
+        contenido.add_widget(avisos)
+
+        boton_guardar = BotonAccion(text="GUARDAR", size_hint_y=None, height=dp(48), font_size=dp(15))
+        contenido.add_widget(boton_guardar)
+
+        avisos_iniciales = list(resultado.get("avisos") or [])
+
+        def actualizar(*_):
+            partes = {clave: entrada.text for clave, entrada in entradas.items()}
+            nombre, _titulo, errores = nombres_playlist.armar_nombre(partes)
+            vista_previa.text = f"{nombre}.mp3" if nombre.strip(" -") else ""
+            avisos.text = "  ".join(errores) if errores else "  ".join(avisos_iniciales)
+            avisos.color = COLOR_ERROR if errores else COLOR_ADVERTENCIA
+            boton_guardar.disabled = bool(errores)
+            boton_guardar.opacity = 0.4 if errores else 1
+
+        for entrada in entradas.values():
+            entrada.bind(text=lambda *_: (avisos_iniciales.clear(), actualizar()))
+        actualizar()
+
+        ventana = Popup(
+            title="Nombre para PLAYLIST", content=contenido, auto_dismiss=False,
+            size_hint=(0.94, None), height=dp(450), pos_hint={"top": 0.97},
+            title_color=COLOR_TEXTO, separator_color=COLOR_ACENTO, background_color=(0.1, 0.1, 0.13, 1),
+        )
+
+        def guardar(*_):
+            for clave, entrada in entradas.items():
+                resultado[clave] = entrada.text
+            ventana.dismiss()
+            listo.set()
+
+        boton_guardar.bind(on_release=guardar)
+        ventana.open()
 
     def _opciones_descarga(self, fila):
         """Paso 1: solo descargar y convertir a mp3."""

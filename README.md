@@ -26,6 +26,18 @@ ningun Android): `Android/data/com.edgarzabala.tubesyncmobile/files/Descargas/`,
 visible con cualquier explorador de archivos. La app tambien muestra la
 ruta completa abajo de todo en la pantalla.
 
+## Nombre de los temas (formato PLAYLIST)
+
+Cada tema se guarda con el nombre que lee la subida automatica de PLAYLIST:
+`Remixer - Artista - Tema (Version)`, `Artista - Tema (Version)` o
+`Artista - Tema` (la original sin parentesis). Las etiquetas quedan iguales:
+artista, titulo "Tema (Version)" y el remixer en su propia etiqueta.
+
+Con el tilde "Revisar el nombre antes de guardar" la app muestra Remixer,
+Artista, Tema y Version ya completos para corregirlos antes de guardar. La
+logica esta en `nombres_playlist.py` (la misma del HTML de renombrado) y se
+prueba en la PC con `python3 -m unittest test_nombres_playlist`.
+
 ## Por que esto no es exactamente lo mismo que MediaVault en Windows
 
 - **El motor es el mismo** (yt-dlp, los mismos flags: mp3 320kbps, metadatos
