@@ -1979,8 +1979,9 @@ class TubeSyncMobileApp(App):
         if errores:
             return archivo
 
-        artista = nombres_playlist.nombre_propio(nombres_playlist.limpiar_parte(partes.get("artista")))
         remixer = nombres_playlist.nombre_propio(nombres_playlist.limpiar_parte(partes.get("remixer")))
+        # Sin artista original, el artista es el remixer (igual que lo lee PLAYLIST)
+        artista = nombres_playlist.nombre_propio(nombres_playlist.limpiar_parte(partes.get("artista"))) or remixer
         info["artist"] = artista
         info["title"] = titulo_id3
         info["track"] = titulo_id3
@@ -2065,7 +2066,7 @@ class TubeSyncMobileApp(App):
         entradas = {}
         for clave, rotulo, ayuda in (
             ("remixer", "Remixer", "vacío si no es remix"),
-            ("artista", "Artista", ""),
+            ("artista", "Artista", "original (opcional si hay remixer)"),
             ("tema", "Tema", ""),
             ("version", "Versión", "vacío si es la original"),
         ):
@@ -2107,7 +2108,7 @@ class TubeSyncMobileApp(App):
             partes = {clave: entrada.text for clave, entrada in entradas.items()}
             nombre, _titulo, errores = nombres_playlist.armar_nombre(partes)
             vista_previa.text = f"{nombre}.mp3" if nombre.strip(" -") else ""
-            avisos.text = "  ".join(errores) if errores else "  ".join(avisos_iniciales)
+            avisos.text = "  ".join(errores or avisos_iniciales or nombres_playlist.avisos_nombre(partes))
             avisos.color = COLOR_ERROR if errores else COLOR_ADVERTENCIA
             boton_guardar.disabled = bool(errores)
             boton_guardar.opacity = 0.4 if errores else 1
@@ -2182,8 +2183,40 @@ class TubeSyncMobileApp(App):
         }
         with yt_dlp.YoutubeDL(opciones) as ydl:
             ydl.post_process(archivo, info)
-        if not self._incrustar_caratula(archivo):
+        caratula_ok = self._incrustar_caratula(archivo)
+        self._fijar_etiquetas(archivo, info)
+        if not caratula_ok:
             raise RuntimeError("no se encontro o no se pudo incrustar ninguna caratula")
+
+    @staticmethod
+    def _fijar_etiquetas(archivo, info):
+        """Deja las etiquetas como las lee PLAYLIST (y el HTML de
+        renombrado), escritas con mutagen para no depender de como
+        traduce ffmpeg cada campo: titulo = "Tema (Version)", artista =
+        artista original (o el remixer si no hay), remixer = TPE4. De
+        paso saca lo que YouTube mete y no sirve en un tema: la
+        descripcion del video, el link, los comentarios y el "genero"
+        armado con los tags del video. A mejor esfuerzo: si falla, el
+        audio queda igual."""
+        try:
+            from mutagen.id3 import ID3, ID3NoHeaderError, TIT2, TPE1, TPE4
+
+            try:
+                etiquetas = ID3(archivo)
+            except ID3NoHeaderError:
+                etiquetas = ID3()
+            for clave in list(etiquetas.keys()):
+                if clave.startswith(("TXXX:description", "TXXX:synopsis", "TXXX:purl", "TXXX:comment", "COMM", "TCON", "WOAS", "TPE4")):
+                    del etiquetas[clave]
+            if info.get("title"):
+                etiquetas.setall("TIT2", [TIT2(encoding=3, text=info["title"])])
+            if info.get("artist"):
+                etiquetas.setall("TPE1", [TPE1(encoding=3, text=info["artist"])])
+            if info.get("meta_TPE4"):
+                etiquetas.add(TPE4(encoding=3, text=info["meta_TPE4"]))
+            etiquetas.save(archivo, v2_version=3)
+        except Exception:
+            traceback.print_exc()
 
     @staticmethod
     def _tipo_imagen_real(ruta):

@@ -95,6 +95,21 @@ class TestNombresPlaylist(unittest.TestCase):
         self.assertEqual(nombre_propio("DJ SANTY"), "Dj Santy")
         self.assertEqual(nombre_propio("dale q'va"), "Dale Q'va")
 
+    def test_remixer_sin_artista_original(self):
+        nom, titulo, errores = armar_nombre({"remixer": "dj santy", "artista": "", "tema": "Enganchado Cuartetero", "version": "Cachengue"})
+        self.assertEqual(errores, [])
+        self.assertEqual(nom, "Dj Santy - Enganchado Cuartetero (Cachengue)")
+        self.assertEqual(titulo, "Enganchado Cuartetero (Cachengue)")
+        self.assertEqual(leer_nombre_archivo(nom + ".mp3")["artista"], "Dj Santy")
+
+    def test_remixer_y_artista_sin_version(self):
+        nom, _t, errores = armar_nombre({"remixer": "Dj Tao", "artista": "Rodrigo", "tema": "Lo Mejor Del Amor", "version": ""})
+        self.assertEqual(errores, [])
+        self.assertEqual(nom, "Dj Tao - Rodrigo - Lo Mejor Del Amor (Remix)")
+
+    def test_sin_artista_ni_remixer_es_error(self):
+        self.assertTrue(armar_nombre({"tema": "Algo"})[2])
+
     def test_titulo_raro_no_rompe(self):
         nom, titulo_id3, errores = armar_nombre(proponer_desde_youtube({"title": "🔥🔥🔥", "channel": ""}))
         self.assertTrue(errores)

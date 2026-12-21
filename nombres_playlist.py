@@ -246,26 +246,48 @@ def proponer(titulo, artista="", remixer=""):
 
 
 def armar_nombre(p):
-    """(nombre_sin_extension, titulo_id3, errores) a partir de las partes."""
+    """(nombre_sin_extension, titulo_id3, errores) a partir de las partes.
+
+    El artista original es opcional cuando hay remixer (pedido de Edgar,
+    21/12/2026): el nombre queda "Remixer - Tema (Version)", que la subida
+    de PLAYLIST lee como artista = el remixer. Con remixer y artista pero
+    sin version, se usa "Remix" (sin version, "Remixer - Artista - Tema"
+    se leeria como "Artista - Tema - Version")."""
     remixer = nombre_propio(limpiar_parte(p.get("remixer")))
     artista = nombre_propio(limpiar_parte(p.get("artista")))
     tema = nombre_propio(limpiar_parte(p.get("tema")))
     version = nombre_propio(" ".join(re.sub(r"[()\[\]]", " ", limpiar_parte(p.get("version"))).split()))
     errores = []
-    if not artista:
-        errores.append("Falta el artista.")
+    if not artista and not remixer:
+        errores.append("Falta el artista (o el remixer).")
     if not tema:
         errores.append("Falta el tema.")
-    if remixer and not version:
-        errores.append("Con remixer hace falta la versión (ej. Remix).")
+    if remixer and artista and not version:
+        version = "Remix"
     tema_v = f"{tema} ({version})" if version else tema
-    partes = [remixer, artista, tema_v] if remixer else [artista, tema_v]
+    if remixer and artista:
+        partes = [remixer, artista, tema_v]
+    else:
+        partes = [artista or remixer, tema_v]
     nombre = " - ".join(partes)
     if not errores and leer_nombre_archivo(nombre) is None:
         errores.append("PLAYLIST no lo va a poder leer.")
     if len(nombre) > 200:
         errores.append("Nombre demasiado largo.")
     return nombre, tema_v, errores
+
+
+def avisos_nombre(p):
+    """Avisos (no errores) para mostrar en la ventana de revision."""
+    remixer = limpiar_parte(p.get("remixer"))
+    artista = limpiar_parte(p.get("artista"))
+    version = limpiar_parte(p.get("version"))
+    avisos = []
+    if remixer and not artista:
+        avisos.append("Sin artista original: PLAYLIST va a tomar al remixer como artista.")
+    elif remixer and not version:
+        avisos.append('Sin versión: se usa "Remix".')
+    return avisos
 
 
 # ------------------------------------------------------- parte de YouTube --
