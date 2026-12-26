@@ -319,9 +319,18 @@ def limpiar_titulo_youtube(titulo):
     t = re.sub(r"[\u200b-\u200f\ufe00-\ufe0f]", "", t)
     t = re.sub(r"(?:^|\s)#\S+", " ", t)  # hashtags
     # "Artista - Tema | Video Oficial | Canal" -> se queda la primera parte
+    t_completo = t.strip()
     trozos = [x.strip() for x in _SEPARADORES_YT.split(t) if x.strip()]
     if trozos:
         t = trozos[0]
+        # "Artista // Tema - Otro Tema (En Vivo)": ahi el primer "//"
+        # separa el artista del tema (no es basura del final). Solo
+        # cuando la primera parte no trae su propio " - " y la que sigue
+        # no es basura tipo "Video Oficial".
+        primer_sep = _SEPARADORES_YT.search(t_completo)
+        if (len(trozos) >= 2 and primer_sep and primer_sep.group(0).strip() == "//"
+                and not SEP_RE.search(trozos[0]) and not BASURA.match(trozos[1])):
+            t = f"{trozos[0]} - {trozos[1]}"
     t = re.sub(r"\s*\|\s*$", "", t)
     # grupos basura en cualquier lugar: "Tema (Video Oficial) ft. X"
     t = re.sub(r"\s*[\(\[]([^()\[\]]*)[\)\]]", lambda m: "" if BASURA.match(m.group(1).strip()) else m.group(0), t)
@@ -334,7 +343,7 @@ def limpiar_titulo_youtube(titulo):
 
 def artista_desde_canal(canal):
     """Nombre del canal sin "- Topic", "VEVO", "Oficial", "Music", etc."""
-    c = unir_espacios(canal)
+    c = sin_emojis(canal)
     anterior = None
     while c and c != anterior:
         anterior = c

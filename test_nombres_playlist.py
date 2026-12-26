@@ -6,6 +6,7 @@ Correr en la PC con:  python3 -m unittest test_nombres_playlist
 import unittest
 
 from nombres_playlist import armar_nombre, leer_nombre_archivo, nombre_propio, proponer_desde_youtube
+import nombres_playlist as n
 
 
 def nombre(info, **kw):
@@ -117,3 +118,21 @@ class TestNombresPlaylist(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_barra_doble_separa_artista_y_tema():
+    info = {"title": "DesaKTa2 x Hernan y La Champions Liga // Dime Si Eres Feliz - No Lo Engañes Más (En Vivo)",
+            "channel": "DesaKTa2 🤟🏼 "}
+    p = n.proponer_desde_youtube(info)
+    nombre, _, errores = n.armar_nombre(p)
+    assert not errores
+    assert nombre == "Desakta2 X Hernan Y La Champions Liga - Dime Si Eres Feliz - No Lo Engañes Más (En Vivo)"
+
+
+def test_barra_doble_al_final_sigue_siendo_basura():
+    p = n.proponer_desde_youtube({"title": "Artista - Tema // Video Oficial", "channel": "Canal"})
+    assert n.armar_nombre(p)[0] == "Artista - Tema"
+
+
+def test_canal_sin_emojis():
+    assert n.artista_desde_canal("DesaKTa2 🤟🏼 ") == "DesaKTa2"
