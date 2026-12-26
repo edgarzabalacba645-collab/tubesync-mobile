@@ -78,6 +78,18 @@ class FfmpegBinRecipe(Recipe):
         os.makedirs(libs_dir, exist_ok=True)
         destino = os.path.join(libs_dir, "libffmpeg.so")
         shprint(sh.cp, origen, destino)
+
+        # QuickJS (interprete de JavaScript para el motor), mismo truco:
+        # lo compila el paso "Compilar QuickJS" del workflow y viaja como
+        # libqjs.so para que Android deje ejecutarlo (ver qjs_path() en main.py).
+        origen_qjs = os.path.join(_AQUI, "qjs-arm64-v8a")
+        if not os.path.isfile(origen_qjs):
+            raise FileNotFoundError(
+                f"No esta el binario de QuickJS compilado en {origen_qjs}. "
+                "Lo genera el paso 'Compilar QuickJS' del workflow de GitHub "
+                "Actions antes de 'buildozer android'."
+            )
+        shprint(sh.cp, origen_qjs, os.path.join(libs_dir, "libqjs.so"))
         shprint(sh.chmod, "755", destino)
 
 

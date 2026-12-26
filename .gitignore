@@ -8,3 +8,4 @@ _descargas_dev/
 _trabajo_dev/
 *.apk
 recipes/ffmpeg_bin/ffmpeg-arm64-v8a
+recipes/ffmpeg_bin/qjs-arm64-v8a

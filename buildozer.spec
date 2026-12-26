@@ -34,7 +34,9 @@ android.presplash_color = #121218
 # probada en python-for-android. Hay que fijar las DOS (la que corre en
 # el celular y la que corre durante la compilacion) -- python-for-android
 # exige que sean la misma version.
-requirements = python3==3.11.9,hostpython3==3.11.9,kivy,yt-dlp,certifi,mutagen,pyjnius,ffmpeg_bin
+# yt-dlp-ejs: los scripts con los que yt-dlp resuelve la prueba de
+# JavaScript de YouTube (los corre con QuickJS, ver recipes/ffmpeg_bin).
+requirements = python3==3.11.9,hostpython3==3.11.9,kivy,yt-dlp,yt-dlp-ejs,certifi,mutagen,pyjnius,ffmpeg_bin
 
 orientation = portrait
 fullscreen = 0

@@ -233,6 +233,50 @@ jobs:
           fi
           echo "OK: libmp3lame esta presente en el binario."
 
+      # QuickJS: interprete de JavaScript para el motor. YouTube hoy le hace
+      # a yt-dlp una prueba en JavaScript; sin un interprete, yt-dlp solo
+      # puede usar un cliente de YouTube (visionos), y cuando ese recibe el
+      # "Sign in to confirm you're not a bot" no tiene a donde mas ir. Se
+      # compila igual que ffmpeg (NDK, API 24, arm64) y viaja como
+      # libqjs.so (ver recipes/ffmpeg_bin y qjs_path() en main.py).
+      - name: Cachear QuickJS compilado
+        id: cache-qjs
+        uses: actions/cache@v4
+        with:
+          path: ~/qjs-cache
+          key: quickjs-ng-0.19.0-android-api24-arm64-v8a-v1
+
+      - name: Compilar QuickJS (interprete de JavaScript para el motor)
+        if: steps.cache-qjs.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          rm -rf "$HOME/qjs-src" "$HOME/qjs-build"
+          git clone --depth 1 --branch v0.19.0 https://github.com/quickjs-ng/quickjs "$HOME/qjs-src"
+          cmake -S "$HOME/qjs-src" -B "$HOME/qjs-build" \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK_ROOT/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$HOME/qjs-build" --target qjs_exe -j"$(nproc)"
+          mkdir -p ~/qjs-cache
+          cp "$HOME/qjs-build/qjs" ~/qjs-cache/qjs-arm64-v8a
+          "$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" ~/qjs-cache/qjs-arm64-v8a || true
+          chmod 755 ~/qjs-cache/qjs-arm64-v8a
+
+      - name: Verificar que QuickJS quedo compilado para el celular
+        run: |
+          set -e
+          ls -lh ~/qjs-cache/qjs-arm64-v8a
+          file ~/qjs-cache/qjs-arm64-v8a
+          file ~/qjs-cache/qjs-arm64-v8a | grep -q "ARM aarch64"
+          file ~/qjs-cache/qjs-arm64-v8a | grep -q "/system/bin/linker64"
+          strings ~/qjs-cache/qjs-arm64-v8a | grep -q "QuickJS-ng version"
+          echo "OK: QuickJS para Android arm64."
+
+      - name: Copiar QuickJS al recipe de python-for-android
+        run: |
+          cp ~/qjs-cache/qjs-arm64-v8a recipes/ffmpeg_bin/qjs-arm64-v8a
+          chmod 755 recipes/ffmpeg_bin/qjs-arm64-v8a
+
       - name: Copiar ffmpeg compilado al recipe de python-for-android
         run: |
           cp ~/ffmpeg-cache/ffmpeg-arm64-v8a recipes/ffmpeg_bin/ffmpeg-arm64-v8a

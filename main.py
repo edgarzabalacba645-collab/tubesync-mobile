@@ -68,6 +68,7 @@ import re
 import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -89,6 +90,12 @@ from kivy.uix.popup import Popup
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.textinput import TextInput
 from kivy.uix.widget import Widget
+
+# Motor actualizable (boton "Actualizar motor", ver motor.py): si hay uno
+# bajado, tiene que quedar primero en sys.path ANTES de importar yt-dlp.
+import motor
+
+ESTADO_MOTOR = motor.preparar()
 
 import yt_dlp
 from yt_dlp.utils import sanitize_filename
@@ -130,6 +137,39 @@ def ffmpeg_path():
     except Exception:
         pass
     return None
+
+
+def qjs_path():
+    """Ruta al interprete de JavaScript (QuickJS) empaquetado como
+    "libqjs.so", con el mismo truco que ffmpeg (ver recipes/ffmpeg_bin).
+    YouTube hoy le hace al motor una prueba en JavaScript; sin un
+    interprete, yt-dlp solo puede usar un "cliente" de YouTube (visionos)
+    y cuando ese recibe el "Sign in to confirm you're not a bot" no tiene
+    a donde mas ir. Con QuickJS puede usar tambien el cliente de TV, que
+    es el que menos frena YouTube."""
+    try:
+        from jnius import autoclass
+
+        PythonActivity = autoclass("org.kivy.android.PythonActivity")
+        native_dir = PythonActivity.mActivity.getApplicationInfo().nativeLibraryDir
+        candidato = os.path.join(native_dir, "libqjs.so")
+        if os.path.isfile(candidato):
+            return candidato
+    except Exception:
+        pass
+    return None
+
+
+def opciones_motor():
+    """Opciones de yt-dlp comunes a todo pedido a YouTube: el interprete
+    de JavaScript, y permiso para bajar de GitHub (del proyecto yt-dlp) el
+    script que resuelve la prueba si el que vino en la app no coincide con
+    la version del motor."""
+    opciones = {"remote_components": ["ejs:github"]}
+    qjs = qjs_path()
+    if qjs:
+        opciones["js_runtimes"] = {"quickjs": {"path": qjs}}
+    return opciones
 
 
 # Subcarpeta DENTRO de la carpeta publica "Descargas" del telefono donde
@@ -703,6 +743,10 @@ class TubeSyncMobileApp(App):
         asegurar_stdio()
         self.cola = queue.Queue()
         self.carpeta_trabajo = carpeta_trabajo()
+        # QuickJS lee la prueba de JavaScript de un archivo temporal, y en
+        # Android no existe /tmp.
+        tempfile.tempdir = os.path.join(self.carpeta_trabajo, "temporales")
+        os.makedirs(tempfile.tempdir, exist_ok=True)
 
         raiz = BoxLayout(orientation="vertical")
 
@@ -821,6 +865,21 @@ class TubeSyncMobileApp(App):
                 valign="middle",
             )
         )
+
+        # --- Motor de descarga: version + boton "Actualizar motor" ----------
+        fila_motor = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(36), spacing=dp(8))
+        self.label_motor = Label(
+            text=self._texto_motor(), color=COLOR_TEXTO_MUTE, font_size=dp(11), halign="left", valign="middle",
+        )
+        self.label_motor.bind(size=lambda inst, val: setattr(inst, "text_size", val))
+        self.boton_motor = BotonAccion(
+            text="ACTUALIZAR MOTOR", size_hint_x=None, width=dp(150), font_size=dp(11),
+            color_normal=COLOR_TARJETA, color_press=COLOR_ACENTO_OSCURO,
+        )
+        self.boton_motor.bind(on_release=self._al_tocar_motor)
+        fila_motor.add_widget(self.label_motor)
+        fila_motor.add_widget(self.boton_motor)
+        self.vista_nueva.add_widget(fila_motor)
 
         # --- Vista "Mis descargas" ------------------------------------------
         self.vista_descargas = BoxLayout(orientation="vertical", spacing=dp(10))
@@ -1375,6 +1434,117 @@ class TubeSyncMobileApp(App):
         self.label_vacio.size_hint_y = 0 if self.lista.children else None
         self.label_vacio.height = 0 if self.lista.children else dp(50)
 
+    # --- Actualizar motor (ver motor.py) --------------------------------
+
+    def _texto_motor(self):
+        texto = f"Motor {yt_dlp.version.__version__}"
+        if ESTADO_MOTOR == "actualizado":
+            texto += " (actualizado)"
+        if not qjs_path():
+            texto += "\nsin JavaScript"
+        return texto
+
+    def _al_tocar_motor(self, *_):
+        if self.cola.unfinished_tasks:
+            self._aviso("Actualizar motor", "Espera a que terminen las descargas en curso.")
+            return
+        if ESTADO_MOTOR == "actualizado":
+            self._opciones_motor_actualizado()
+        else:
+            self._empezar_actualizacion()
+
+    def _opciones_motor_actualizado(self):
+        contenido = BoxLayout(orientation="vertical", spacing=dp(10), padding=dp(10))
+        contenido.add_widget(self._etiqueta_popup("Estas usando un motor actualizado.\nPodes buscar uno mas nuevo o volver al que vino con la app."))
+        boton_buscar = BotonAccion(text="BUSCAR VERSION NUEVA", size_hint_y=None, height=dp(44), font_size=dp(13))
+        boton_volver = BotonAccion(
+            text="VOLVER AL ORIGINAL", size_hint_y=None, height=dp(44), font_size=dp(13),
+            color_normal=COLOR_TARJETA, color_press=COLOR_ACENTO_OSCURO,
+        )
+        contenido.add_widget(boton_buscar)
+        contenido.add_widget(boton_volver)
+        ventana = Popup(
+            title="Motor de descarga", content=contenido, size_hint=(0.9, None), height=dp(300),
+            title_color=COLOR_TEXTO, separator_color=COLOR_ACENTO, background_color=(0.1, 0.1, 0.13, 1),
+        )
+
+        def buscar(*_):
+            ventana.dismiss()
+            self._empezar_actualizacion()
+
+        def volver(*_):
+            ventana.dismiss()
+            motor.apartar()
+            self._pedir_reinicio("Listo: al volver a abrir la app usa el motor original.")
+
+        boton_buscar.bind(on_release=buscar)
+        boton_volver.bind(on_release=volver)
+        ventana.open()
+
+    def _empezar_actualizacion(self):
+        self.boton_motor.disabled = True
+        self._mostrar_estado_motor("buscando...")
+        threading.Thread(target=self._actualizar_motor_en_hilo, daemon=True).start()
+
+    def _actualizar_motor_en_hilo(self):
+        try:
+            cambio, version = motor.actualizar(yt_dlp.version.__version__, avisar=self._mostrar_estado_motor)
+        except Exception as e:
+            traceback.print_exc()
+            self._fin_actualizacion(None, f"No se pudo actualizar el motor: {self._resumen_error_tecnico(e)}")
+            return
+        if cambio:
+            self._fin_actualizacion(True, f"Motor actualizado a {version}.")
+        else:
+            self._fin_actualizacion(False, f"Ya tenes la ultima version del motor ({version}).")
+
+    @mainthread
+    def _mostrar_estado_motor(self, texto):
+        self.label_motor.text = f"Motor: {texto}"
+
+    @mainthread
+    def _fin_actualizacion(self, cambio, mensaje):
+        self.boton_motor.disabled = False
+        self.label_motor.text = self._texto_motor()
+        if cambio:
+            self._pedir_reinicio(mensaje)
+        else:
+            self._aviso("Actualizar motor", mensaje)
+
+    def _pedir_reinicio(self, mensaje):
+        """El motor nuevo se carga al abrir la app: hay que cerrarla (con el
+        motor viejo ya cargado en memoria no conviene seguir descargando)."""
+        self.boton_motor.disabled = True
+        contenido = BoxLayout(orientation="vertical", spacing=dp(10), padding=dp(10))
+        contenido.add_widget(self._etiqueta_popup(f"{mensaje}\n\nCerra la app y volve a abrirla para usarlo."))
+        boton = BotonAccion(text="CERRAR LA APP", size_hint_y=None, height=dp(44), font_size=dp(13))
+        contenido.add_widget(boton)
+        ventana = Popup(
+            title="Motor de descarga", content=contenido, size_hint=(0.9, None), height=dp(260),
+            auto_dismiss=False, title_color=COLOR_TEXTO, separator_color=COLOR_ACENTO,
+            background_color=(0.1, 0.1, 0.13, 1),
+        )
+        boton.bind(on_release=lambda *_: self.stop())
+        ventana.open()
+
+    @staticmethod
+    def _etiqueta_popup(texto):
+        etiqueta = Label(text=texto, color=COLOR_TEXTO, font_size=dp(13), halign="center", valign="middle")
+        etiqueta.bind(size=lambda inst, val: setattr(inst, "text_size", (val[0], None)))
+        return etiqueta
+
+    def _aviso(self, titulo, mensaje):
+        contenido = BoxLayout(orientation="vertical", spacing=dp(10), padding=dp(10))
+        contenido.add_widget(self._etiqueta_popup(mensaje))
+        boton = BotonAccion(text="OK", size_hint_y=None, height=dp(44), font_size=dp(13))
+        contenido.add_widget(boton)
+        ventana = Popup(
+            title=titulo, content=contenido, size_hint=(0.9, None), height=dp(240),
+            title_color=COLOR_TEXTO, separator_color=COLOR_ACENTO, background_color=(0.1, 0.1, 0.13, 1),
+        )
+        boton.bind(on_release=lambda *_: ventana.dismiss())
+        ventana.open()
+
     def agregar_links(self, *_):
         try:
             texto = self.input_links.text.strip()
@@ -1450,11 +1620,12 @@ class TubeSyncMobileApp(App):
         while True:
             link, fila = self.cola.get()
             try:
+                clientes_alternativos = False
                 for intento in range(1, self._REINTENTOS_DESCARGA + 1):
                     try:
                         link_descarga, caratula_forzada, artista_spotify, titulo_spotify = self._resolver_link(link, fila)
                         fila.set_estado("PREPARANDO", COLOR_INFO)
-                        opciones = self._opciones_descarga(fila)
+                        opciones = self._opciones_descarga(fila, clientes_alternativos)
                         with yt_dlp.YoutubeDL(opciones) as ydl:
                             info = ydl.extract_info(link_descarga, download=True)
                             info = self._desenvolver_resultado_busqueda(info)
@@ -1462,6 +1633,13 @@ class TubeSyncMobileApp(App):
                         break
                     except Exception as e:
                         quedan_intentos = intento < self._REINTENTOS_DESCARGA
+                        if quedan_intentos and not clientes_alternativos and self._PATRON_BOT.search(str(e)):
+                            clientes_alternativos = True
+                            fila.set_estado(
+                                "PREPARANDO", COLOR_ADVERTENCIA,
+                                detalle="YouTube pidio confirmar que no es un bot, probando de otra forma...",
+                            )
+                            continue
                         if not (quedan_intentos and self._parece_error_de_conexion(e)):
                             raise
                         fila.set_estado(
@@ -1515,8 +1693,34 @@ class TubeSyncMobileApp(App):
             finally:
                 self.cola.task_done()
 
+    _PATRON_BOT = re.compile(r"confirm you.{0,3}re not a bot", re.IGNORECASE)
+
+    # Errores de YouTube conocidos, en castellano y cortos (la fila de la
+    # app muestra poco texto y el mensaje original de yt-dlp es largo y en
+    # ingles, con la parte importante al principio).
+    _ERRORES_CONOCIDOS = (
+        (_PATRON_BOT,
+         "YouTube pidio confirmar que no es un bot. Proba de nuevo mas tarde, "
+         "cambia entre Wi-Fi y datos, o toca Actualizar motor"),
+        (re.compile(r"confirm your age|inappropriate for some users|age.restricted", re.IGNORECASE),
+         "El video tiene restriccion de edad: YouTube pide iniciar sesion"),
+        (re.compile(r"private video", re.IGNORECASE), "El video es privado"),
+        (re.compile(r"members.only|join this channel", re.IGNORECASE), "El video es solo para miembros del canal"),
+        (re.compile(r"not (?:made )?available in your country|blocked it in your country", re.IGNORECASE),
+         "El video no esta disponible en tu pais"),
+    )
+
+    @classmethod
+    def _resumen_error(cls, e):
+        texto = str(e)
+        for patron, mensaje in cls._ERRORES_CONOCIDOS:
+            if patron.search(texto):
+                traceback.print_exception(e)  # el detalle completo queda en el log
+                return f"{mensaje} (motor {yt_dlp.version.__version__})"
+        return cls._resumen_error_tecnico(e)
+
     @staticmethod
-    def _resumen_error(e):
+    def _resumen_error_tecnico(e):
         """Mensaje de error + archivo:linea exacto de donde salto, para
         poder diagnosticar un fallo sin tener que reproducirlo -- la fila
         de la app solo tiene lugar para una linea de texto, asi que esto
@@ -1713,6 +1917,7 @@ class TubeSyncMobileApp(App):
             "quiet": True,
             "no_warnings": True,
             "noplaylist": True,
+            **opciones_motor(),
         }
         with yt_dlp.YoutubeDL(opciones) as ydl:
             info = ydl.extract_info(
@@ -2132,8 +2337,20 @@ class TubeSyncMobileApp(App):
         boton_guardar.bind(on_release=guardar)
         ventana.open()
 
-    def _opciones_descarga(self, fila):
+    # Si YouTube frena con "confirma que no sos un bot", se reintenta una
+    # vez pidiendo mas clientes de YouTube (cada uno es un "tipo de app"
+    # distinto para YouTube; alguno suele pasar cuando otro no).
+    _CLIENTES_ALTERNATIVOS = ["tv_samsung", "ios_producer", "visionos", "android_vr"]
+
+    def _opciones_descarga(self, fila, clientes_alternativos=False):
         """Paso 1: solo descargar y convertir a mp3."""
+        opciones = self._opciones_descarga_base(fila)
+        opciones.update(opciones_motor())
+        if clientes_alternativos:
+            opciones["extractor_args"] = {"youtube": {"player_client": list(self._CLIENTES_ALTERNATIVOS)}}
+        return opciones
+
+    def _opciones_descarga_base(self, fila):
         return {
             "format": "bestaudio/best",
             "outtmpl": os.path.join(self.carpeta_trabajo, "%(title)s.%(ext)s"),
