@@ -1,0 +1,40 @@
+name: Diagnostico link YouTube (puntual)
+
+on:
+  push:
+    branches: [claude/diagnostico-link-youtube]
+
+permissions:
+  contents: read
+
+jobs:
+  diagnostico:
+    runs-on: ubuntu-22.04
+    env:
+      LINK: "https://youtu.be/q4XQ4RIi-T0?si=wAQCks-K0k7vlrxN"
+      CONTROL: "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Datos publicos del video (oEmbed)
+        run: curl -sS "https://www.youtube.com/oembed?format=json&url=https://www.youtube.com/watch?v=q4XQ4RIi-T0" ; echo
+      - name: "A) Misma version que la app (2026.12.12), sin JS, solo consultar"
+        run: |
+          python -m venv /tmp/a && /tmp/a/bin/pip -q install yt-dlp==2026.12.12
+          /tmp/a/bin/python ci/diagnostico_link.py "$LINK" 2>&1 | tail -60
+      - name: "B) Misma version que la app, sin JS, descargando de verdad"
+        run: /tmp/a/bin/python ci/diagnostico_link.py "$LINK" bajar 2>&1 | tail -40
+      - name: "C) Video de control con la misma version"
+        run: /tmp/a/bin/python ci/diagnostico_link.py "$CONTROL" bajar 2>&1 | tail -25
+      - name: "D) yt-dlp nightly, sin JS"
+        run: |
+          python -m venv /tmp/d && /tmp/d/bin/pip -q install --pre -U yt-dlp
+          /tmp/d/bin/python ci/diagnostico_link.py "$LINK" bajar 2>&1 | tail -40
+      - name: "E) Misma version que la app + deno (JS) + yt-dlp-ejs"
+        run: |
+          curl -fsSL https://deno.land/install.sh | sh -s -- -y >/dev/null 2>&1 || true
+          export PATH="$HOME/.deno/bin:$PATH"; deno --version || true
+          python -m venv /tmp/e && /tmp/e/bin/pip -q install "yt-dlp[default]==2026.12.12"
+          /tmp/e/bin/python ci/diagnostico_link.py "$LINK" bajar 2>&1 | tail -40
